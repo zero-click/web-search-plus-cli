@@ -20,6 +20,8 @@
     "MANIFEST.in",
     "THIRD_PARTY_NOTICES.md",
     "config.example.toml",
-    ".env.example"
+    ".env.example",
+    "README.zh-CN.md",
+    "docs/cli-reference.md"
   ]
 }

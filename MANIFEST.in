@@ -1,2 +1,3 @@
 include skills/web-search-plus/SKILL.md
 include config.example.toml .env.example
+include AGENTS.md README.zh-CN.md docs/cli-reference.md
