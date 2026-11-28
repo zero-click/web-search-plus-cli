@@ -31,7 +31,7 @@ class InstallerTests(unittest.TestCase):
             root = Path(__file__).resolve().parents[1]
             with (
                 patch.object(install.Path, "home", return_value=home),
-                patch.object(install.shutil, "which", return_value="/tool/uv"),
+                patch.object(install, "uv_executable", return_value="/tool/uv"),
                 patch.object(install, "run") as run,
                 patch.dict(os.environ, {"npm_config_package": "outer-installer"}),
             ):
@@ -58,7 +58,7 @@ class InstallerTests(unittest.TestCase):
                 actual = install.uv_executable(path)
             create.assert_called_once_with(path / "bootstrap", with_pip=True)
             self.assertEqual(actual, str(path / "bootstrap/bin/uv"))
-            self.assertEqual(run.call_args.args[0][-1], "uv==0.10.9")
+            self.assertEqual(run.call_args.args[0][-1], "uv==0.13.4")
 
     def test_venv_bootstrap_reports_missing_pip_support(self):
         with (
@@ -67,3 +67,18 @@ class InstallerTests(unittest.TestCase):
             self.assertRaisesRegex(OSError, "ensurepip"),
         ):
             install.uv_executable(Path("/unused"))
+
+
+    def test_installer_uses_current_uv_and_skips_an_old_uv(self):
+        for version, expected in [
+            ("uv 0.13.4 (fixture)", "/tool/uv"),
+            ("uv 0.10.9 (fixture)", "/unused/bootstrap/bin/uv"),
+        ]:
+            with (
+                self.subTest(version=version),
+                patch.object(install.shutil, "which", return_value="/tool/uv"),
+                patch.object(install.subprocess, "run") as subprocess_run,
+                patch.object(install.venv, "create"),
+            ):
+                subprocess_run.return_value = subprocess.CompletedProcess([], 0, stdout=version)
+                self.assertEqual(install.uv_executable(Path("/unused")), expected)

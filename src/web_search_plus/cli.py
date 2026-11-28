@@ -1,89 +1,198 @@
 """Console interface for local agents."""
 
-import argparse
 import asyncio
 import json
+import math
 import socket
-import sys
-from threading import Thread
+from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
+from enum import Enum
+from threading import Thread
+from typing import Annotated
 
 import httpx
+import typer
+from typer._click.exceptions import UsageError
 
 from .engine import Engine
 from .errors import Failure
 from .providers import PROVIDER_RANGES, TIME_RANGES, Search
-from .settings import EXTRACT_ORDER, KEYS, LIMITS, SEARCH_ORDER, load_settings, number
+from .settings import EXTRACT_ORDER, KEYS, LIMITS, SEARCH_ORDER, Settings, load_settings, number
 from .urls import domain, http_url
 
+app = typer.Typer(
+    help="Search the web or extract a public page.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+    no_args_is_help=False,
+    pretty_exceptions_enable=False,
+)
 
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        # argparse's original message can include arbitrary input, including pasted secrets.
-        self.print_usage(sys.stderr)
-        self.exit(2, json.dumps(Failure("invalid_input").as_dict()) + "\n")
+SearchProvider = Enum("SearchProvider", {name: name for name in ("auto", *SEARCH_ORDER)}, type=str)
+ExtractProvider = Enum("ExtractProvider", {name: name for name in ("auto", *EXTRACT_ORDER)}, type=str)
+TimeRange = Enum("TimeRange", {name: name for name in TIME_RANGES}, type=str)
 
 
-def _numeric(name):
-    def parse(value):
+class OutputFormat(str, Enum):
+    json = "json"
+    markdown = "markdown"
+
+
+def _query(value: str) -> str:
+    if not 1 <= len(value.strip()) <= 1000:
+        raise typer.BadParameter("Expected a search query of 1–1000 characters.")
+    return value
+
+
+def _url(value: str) -> str:
+    if http_url(value) is None:
+        raise typer.BadParameter("Expected a public HTTP(S) URL.")
+    return value
+
+
+def _domains(values: list[str] | None) -> list[str]:
+    try:
+        return [domain(value) for value in (values or ())]
+    except ValueError:
+        raise typer.BadParameter("Expected a domain such as example.org.") from None
+
+
+def _finite(value: float | None) -> float | None:
+    if value is not None and not math.isfinite(value):
+        raise typer.BadParameter("Expected a finite time limit.")
+    return value
+
+
+def _integer(name: str) -> Callable[[str], int]:
+    def parse(value: str) -> int:
         try:
-            return number(name, value)
+            return int(number(name, value))
         except (ValueError, OverflowError):
             lower, upper, _ = LIMITS[name]
-            raise argparse.ArgumentTypeError(f"Expected a number from {lower} to {upper}.") from None
+            raise typer.BadParameter(f"Expected an integer from {lower} to {upper}.") from None
     return parse
 
 
-def _paths(parser):
-    parser.add_argument("--config", default=argparse.SUPPRESS, help="Read this TOML file")
-    parser.add_argument("--env-file", default=argparse.SUPPRESS, help="Read keys from this dotenv file")
+ConfigPath = Annotated[str | None, typer.Option(help="Read this TOML file.")]
+EnvFile = Annotated[str | None, typer.Option(help="Read keys from this dotenv file.")]
+Fallback = Annotated[bool, typer.Option("--fallback", help="Allow fallback to another provider.")]
+Budget = Annotated[float | None, typer.Option(
+    min=LIMITS["budget"][0], max=LIMITS["budget"][1], callback=_finite,
+    help="Total time limit in seconds.",
+)]
+RequestTimeout = Annotated[float | None, typer.Option(
+    min=LIMITS["request_timeout"][0], max=LIMITS["request_timeout"][1], callback=_finite,
+    help="Per-request time limit in seconds.",
+)]
+Retries = Annotated[int | None, typer.Option(
+    parser=_integer("retries"), help="Retries per provider (0–2).",
+)]
+NoCache = Annotated[bool, typer.Option("--no-cache", help="Bypass local cache.")]
+Format = Annotated[OutputFormat, typer.Option("--format", help="Output format.")]
+Count = Annotated[int | None, typer.Option(
+    parser=_integer("count"), help="Maximum number of results (1–20).",
+)]
 
 
-def _parse_args(argv):
-    parser = Parser(prog="web-search-plus", description="Search the web or extract a public page.")
-    _paths(parser)
-    commands = parser.add_subparsers(dest="command", required=True)
-    search = commands.add_parser("search", help="Search for source URLs")
-    extract = commands.add_parser("extract", help="Extract content from one public URL")
-    for child in (search, extract):
-        _paths(child)
-        choices = SEARCH_ORDER if child is search else EXTRACT_ORDER
-        child.add_argument("--provider", choices=("auto", *choices), default="auto")
-        child.add_argument("--fallback", action="store_true",
-                           help="Allow fallback when a provider is explicitly requested")
-        child.add_argument("--budget", type=_numeric("budget"), help="Total time limit in seconds")
-        child.add_argument("--request-timeout", type=_numeric("request_timeout"),
-                           help="Per-request time limit in seconds")
-        child.add_argument("--retries", type=_numeric("retries"),
-                           help="Retries after transient failures, per provider")
-        child.add_argument("--no-cache", action="store_true", help="Bypass local cache")
-        child.add_argument("--format", choices=("json", "markdown"), default="json")
-    search.add_argument("query")
-    search.add_argument("--research", action="store_true",
-                        help="Combine results from configured providers within the total budget")
-    search.add_argument("--count", type=_numeric("count"), help="Maximum results, 1–20")
-    search.add_argument("--time-range", choices=TIME_RANGES)
-    search.add_argument("--include-domain", action="append", type=_domain, default=[])
-    search.add_argument("--exclude-domain", action="append", type=_domain, default=[])
-    extract.add_argument("url")
-    _paths(commands.add_parser("doctor", help="Check local configuration offline"))
-    _paths(commands.add_parser("providers", help="List supported providers"))
-    args = parser.parse_args(argv)
-    if args.command == "search" and not 1 <= len(args.query.strip()) <= 1000:
-        parser.error("query")
-    if args.command == "extract" and http_url(args.url) is None:
-        parser.error("URL")
-    return args
+@app.callback()
+def configure(ctx: typer.Context, config: ConfigPath = None, env_file: EnvFile = None) -> None:
+    ctx.obj = (config, env_file)
 
 
-def _domain(value):
-    try:
-        return domain(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("Expected a domain such as example.org.") from None
+def _settings(ctx: typer.Context, config: str | None, env_file: str | None) -> Settings:
+    global_config, global_env_file = ctx.obj
+    return load_settings(
+        config=global_config if config is None else config,
+        env_file=global_env_file if env_file is None else env_file,
+    )
 
 
-def _providers(settings):
+@app.command()
+def search(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument(callback=_query)],
+    provider: Annotated[SearchProvider, typer.Option(help="Search provider.")] = SearchProvider.auto,
+    count: Count = None,
+    time_range: Annotated[TimeRange | None, typer.Option(help="Result freshness.")] = None,
+    include_domain: Annotated[list[str] | None, typer.Option(
+        callback=_domains, help="Include this domain and its subdomains. Repeatable.",
+    )] = None,
+    exclude_domain: Annotated[list[str] | None, typer.Option(
+        callback=_domains, help="Exclude this domain and its subdomains. Repeatable.",
+    )] = None,
+    research: Annotated[bool, typer.Option(
+        "--research", help="Combine results from configured providers within the total budget.",
+    )] = False,
+    fallback: Fallback = False,
+    budget: Budget = None,
+    request_timeout: RequestTimeout = None,
+    retries: Retries = None,
+    no_cache: NoCache = False,
+    output_format: Format = OutputFormat.json,
+    config: ConfigPath = None,
+    env_file: EnvFile = None,
+) -> None:
+    """Search for source URLs."""
+    settings = _settings(ctx, config, env_file)
+    request = Search(
+        query=query, provider=provider.value, count=count or settings.count,
+        time_range=time_range.value if time_range else None,
+        include_domains=tuple(include_domain or ()), exclude_domains=tuple(exclude_domain or ()),
+        fallback=fallback, cache=not no_cache, research=research,
+    )
+    _run(
+        settings,
+        lambda engine: engine.search(
+            request, budget=budget, request_timeout=request_timeout, retries=retries,
+        ),
+        output_format,
+    )
+
+
+@app.command()
+def extract(
+    ctx: typer.Context,
+    url: Annotated[str, typer.Argument(callback=_url)],
+    provider: Annotated[ExtractProvider, typer.Option(help="Extraction provider.")] = ExtractProvider.auto,
+    fallback: Fallback = False,
+    budget: Budget = None,
+    request_timeout: RequestTimeout = None,
+    retries: Retries = None,
+    no_cache: NoCache = False,
+    output_format: Format = OutputFormat.json,
+    config: ConfigPath = None,
+    env_file: EnvFile = None,
+) -> None:
+    """Extract content from one public URL."""
+    _run(
+        _settings(ctx, config, env_file),
+        lambda engine: engine.extract(
+            url, provider=provider.value, fallback=fallback, cache=not no_cache, budget=budget,
+            request_timeout=request_timeout, retries=retries,
+        ),
+        output_format,
+    )
+
+
+@app.command()
+def providers(ctx: typer.Context, config: ConfigPath = None, env_file: EnvFile = None) -> None:
+    """List supported providers."""
+    _emit({"schema_version": 1, "providers": _providers(_settings(ctx, config, env_file))})
+
+
+@app.command()
+def doctor(ctx: typer.Context, config: ConfigPath = None, env_file: EnvFile = None) -> None:
+    """Check local configuration offline."""
+    settings = _settings(ctx, config, env_file)
+    entries = _providers(settings)
+    _emit({
+        "schema_version": 1, "providers": entries, "mode": "offline",
+        "config_loaded": settings.config_loaded,
+        "search_ready": any(p["configured"] and p["auto_search"] for p in entries),
+        "extract_ready": any(p["configured"] and p["auto_extract"] for p in entries),
+    })
+
+
+def _providers(settings: Settings) -> list[dict]:
     return [
         {"provider": name, "search": name in SEARCH_ORDER, "extract": name in EXTRACT_ORDER,
          "configured": name == "direct" or name in settings.credentials,
@@ -93,21 +202,24 @@ def _providers(settings):
     ]
 
 
-async def _execute(args, settings):
-    # A client with environment proxies disabled keeps direct requests pinned to validated IPs.
+Operation = Callable[[Engine], Awaitable[dict]]
+
+
+async def _execute(operation: Operation, settings: Settings) -> dict:
+    # Disable environment proxies so direct requests stay pinned to validated IPs.
     async with httpx.AsyncClient(trust_env=False) as client:
-        engine = Engine(settings, client)
-        limits = {"budget": args.budget, "request_timeout": args.request_timeout,
-                  "retries": args.retries}
-        if args.command == "search":
-            request = Search(
-                args.query, args.provider, args.count or settings.count, args.time_range,
-                tuple(args.include_domain), tuple(args.exclude_domain), args.fallback,
-                not args.no_cache, args.research,
-            )
-            return await engine.search(request, **limits)
-        return await engine.extract(args.url, provider=args.provider, fallback=args.fallback,
-                                    cache=not args.no_cache, **limits)
+        return await operation(Engine(settings, client))
+
+
+def _run(settings: Settings, operation: Operation, output_format: OutputFormat) -> None:
+    with _loop() as loop:
+        result = loop.run_until_complete(_execute(operation, settings))
+    _emit(result, output_format)
+
+
+def _emit(result: dict, output_format: OutputFormat = OutputFormat.json) -> None:
+    typer.echo(_markdown(result) if output_format == OutputFormat.markdown
+               else json.dumps(result, indent=2))
 
 
 class _CommandLoop(asyncio.SelectorEventLoop):
@@ -154,26 +266,16 @@ def _markdown(result):
     return "\n\n".join(lines)
 
 
-def main(argv=None):
-    args = _parse_args(argv)
+def main(argv: list[str] | None = None) -> int:
     try:
-        settings = load_settings(config=getattr(args, "config", None),
-                                 env_file=getattr(args, "env_file", None))
-        if args.command in {"providers", "doctor"}:
-            providers = _providers(settings)
-            result = {"schema_version": 1, "providers": providers}
-            if args.command == "doctor":
-                result.update(mode="offline", config_loaded=settings.config_loaded,
-                              search_ready=any(p["configured"] and p["auto_search"] for p in providers),
-                              extract_ready=any(p["configured"] and p["auto_extract"] for p in providers))
-        else:
-            with _loop() as loop:
-                result = loop.run_until_complete(_execute(args, settings))
+        return app(args=argv, prog_name="web-search-plus", standalone_mode=False) or 0
+    except UsageError as error:
+        # Parser errors can contain pasted secrets. Emit usage and our own error code.
+        if error.ctx is not None:
+            typer.echo(error.ctx.get_usage(), err=True)
+        failure = Failure("invalid_input")
+        typer.echo(json.dumps(failure.as_dict()), err=True)
+        raise SystemExit(failure.exit_code) from None
     except Failure as error:
-        print(json.dumps(error.as_dict(), ensure_ascii=False), file=sys.stderr)
+        typer.echo(json.dumps(error.as_dict(), ensure_ascii=False), err=True)
         return error.exit_code
-    if getattr(args, "format", "json") == "markdown":
-        print(_markdown(result))
-    else:
-        print(json.dumps(result, indent=2))
-    return 0

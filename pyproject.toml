@@ -10,7 +10,13 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
-dependencies = ["httpx>=0.28,<0.29", "idna>=3,<4", "beautifulsoup4>=4.13,<5", "python-dotenv>=1.2,<2"]
+dependencies = [
+    "httpx>=0.28,<0.29",
+    "idna>=3,<4",
+    "beautifulsoup4>=4.13,<5",
+    "python-dotenv>=1.2,<2",
+    "typer>=0.29.3,<0.30",
+]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-cov>=6"]

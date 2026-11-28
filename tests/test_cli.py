@@ -18,6 +18,7 @@ def isolated(monkeypatch, tmp_path):
 @pytest.mark.parametrize("args", [
     ["search", " "], ["search", "query", "--count", "21"],
     ["search", "query", "--provider", "unknown"],
+    ["search", "query", "--count", "2.0"], ["search", "query", "--retries", "1.0"],
     ["search", "query", "--include-domain", "https://example.org/"],
     ["search", "query", "--budget", "nan"], ["extract", "file:///etc/passwd"],
 ])
@@ -121,3 +122,61 @@ def test_dns_resolver_can_be_cancelled(monkeypatch, capsys):
         assert json.loads(capsys.readouterr().err)["error"]["code"] == "budget_exhausted"
     finally:
         release.set()
+
+
+@pytest.mark.parametrize(("args", "option"), [
+    (["--help"], "--install-completion"), (["search", "-h"], "--include-domain"),
+    (["extract", "--help"], "--request-timeout"),
+])
+def test_typer_help_is_available_without_configuration(args, option, monkeypatch, capsys):
+    from web_search_plus import cli
+
+    def unexpected_load(**kwargs):
+        pytest.fail("Help must not load local settings")
+
+    monkeypatch.setattr(cli, "load_settings", unexpected_load)
+    assert main(args) == 0
+    result = capsys.readouterr()
+    assert "Usage" in result.out and option in result.out
+    assert result.err == ""
+
+
+def test_invalid_argument_does_not_echo_supplied_text(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["search", "query", "--provider", "sensitive-input-fixture"])
+    assert exc.value.code == 2
+    result = capsys.readouterr()
+    assert not result.out and "sensitive-input-fixture" not in result.err
+    assert json.loads(result.err.splitlines()[-1])["error"]["code"] == "invalid_input"
+
+
+def test_subcommand_configuration_flags_override_global_flags(tmp_path, capsys):
+    config = tmp_path / "valid.toml"
+    config.write_text("count = 2\n")
+    dotenv = tmp_path / "local.env"
+    dotenv.write_text("EXA_API_KEY=cli-env-fixture\n")
+    assert main(["--config", str(tmp_path / "missing"), "--env-file", str(tmp_path / "missing-env"),
+                 "doctor", "--config", str(config), "--env-file", str(dotenv)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["config_loaded"] and report["search_ready"]
+
+
+def test_repeated_domains_and_dash_prefixed_query(monkeypatch, capsys):
+    from web_search_plus.engine import Engine
+
+    async def search(self, request, **limits):
+        assert request.query == "-docs"
+        assert request.provider == "exa"
+        assert request.include_domains == ("docs.python.org", "example.com")
+        assert request.exclude_domains == ("internal.example.com",)
+        assert request.time_range == "week" and not request.cache and request.fallback
+        assert limits == {"budget": 2.0, "request_timeout": None, "retries": 0}
+        return {"results": []}
+
+    monkeypatch.setattr(Engine, "search", search)
+    assert main(["search", "--provider", "exa", "--include-domain", "DOCS.PYTHON.ORG",
+                 "--include-domain", "example.com", "--exclude-domain", "internal.example.com",
+                 "--time-range", "week", "--no-cache", "--fallback", "--budget", "2",
+                 "--retries", "0", "--", "-docs"]) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out) == {"results": []} and result.err == ""

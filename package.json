@@ -22,6 +22,7 @@
     "config.example.toml",
     ".env.example",
     "README.zh-CN.md",
-    "docs/cli-reference.md"
+    "docs/cli-reference.md",
+    "docs/terminal-demo.png"
   ]
 }

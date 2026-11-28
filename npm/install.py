@@ -1,12 +1,15 @@
 """Install the bundled Python CLI and Skill from a single npm entry point."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import venv
 from pathlib import Path
+
+_UV_VERSION = (0, 13, 4)
 
 
 def run(argv: list[str], **kwargs) -> None:
@@ -16,7 +19,14 @@ def run(argv: list[str], **kwargs) -> None:
 def uv_executable(temporary: Path) -> str:
     existing = shutil.which("uv")
     if existing:
-        return existing
+        try:
+            result = subprocess.run([existing, "--version"], capture_output=True, text=True,
+                                    check=True, timeout=5)
+            match = re.match(r"uv (\d+)\.(\d+)\.(\d+)(?:\s|$)", result.stdout)
+            if match and tuple(map(int, match.groups())) >= _UV_VERSION:
+                return existing
+        except (OSError, subprocess.SubprocessError):
+            pass
     bootstrap = temporary / "bootstrap"
     try:
         venv.create(bootstrap, with_pip=True)
@@ -24,7 +34,7 @@ def uv_executable(temporary: Path) -> str:
         raise OSError("Unable to bootstrap pip. Use Python 3.11+ with venv and ensurepip.") from None
     run([
         str(bootstrap / "bin/python"), "-m", "pip", "install",
-        "--disable-pip-version-check", "--no-input", "uv==0.10.9",
+        "--disable-pip-version-check", "--no-input", "uv==" + ".".join(map(str, _UV_VERSION)),
     ])
     return str(bootstrap / "bin/uv")
 
