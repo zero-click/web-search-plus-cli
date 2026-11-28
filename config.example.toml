@@ -1,0 +1,12 @@
+# Copy to ~/.config/web-search-plus-cli/config.toml.
+count = 5
+budget = 20.0
+request_timeout = 8.0
+retries = 1
+cache_ttl = 3600
+
+search_order = ["brave", "serper", "exa", "tavily", "searxng", "firecrawl"]
+extract_order = ["direct", "serper", "tavily", "firecrawl"]
+
+# Set this if you run a SearXNG instance with JSON search enabled.
+# searxng_url = "http://localhost:8080"

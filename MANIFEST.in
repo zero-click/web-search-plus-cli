@@ -1,0 +1,2 @@
+include skills/web-search-plus/SKILL.md
+include config.example.toml .env.example
