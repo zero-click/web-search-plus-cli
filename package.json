@@ -1,0 +1,25 @@
+{
+  "name": "@zero-click/web-search-plus-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Install the Python Web Search Plus CLI and its Pi and Codex skill",
+  "license": "MIT",
+  "bin": {
+    "web-search-plus-install": "npm/cli.cjs"
+  },
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "os": ["darwin", "linux"],
+  "files": [
+    "npm/cli.cjs",
+    "npm/install.py",
+    "src/web_search_plus/*.py",
+    "skills/web-search-plus/SKILL.md",
+    "pyproject.toml",
+    "MANIFEST.in",
+    "THIRD_PARTY_NOTICES.md",
+    "config.example.toml",
+    ".env.example"
+  ]
+}

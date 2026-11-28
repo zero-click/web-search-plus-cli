@@ -4,6 +4,24 @@
 
 ## 安装
 
+### 使用 npx
+
+安装器可从 GitHub 直接下载同一份项目包，并安装 Python CLI、Pi 和 Codex 的用户级 Skill。它同时创建空白配置模板，保留已有配置。需要 macOS 或 Linux、Node.js 22.20 或更新版本，以及带 `venv` 和 `ensurepip` 的 Python 3.11 或更新版本。
+
+包含安装器的版本推送到 GitHub 后，可运行以下命令。私有仓库需要本机 Git 具备读取权限。
+
+```sh
+npx --yes git+https://github.com/zero-click/web-search-plus-cli.git
+```
+
+安装器会在需要时下载 `uv`，并将 Python CLI 安装到独立工具环境。若安装输出提示工具目录未加入 `PATH`，可通过 `~/.local/bin/web-search-plus` 调用默认位置的命令。搜索需要在生成的 `~/.config/web-search-plus-cli/providers.env` 中填入至少一个服务的凭证。
+
+```sh
+web-search-plus --env-file "$HOME/.config/web-search-plus-cli/providers.env" doctor
+```
+
+### 从源码安装
+
 需要 Python 3.11 或更新版本。以下命令从项目目录安装到独立虚拟环境。
 
 ```sh
